@@ -194,6 +194,19 @@ def test_heartbeat_unknown_strategy(client, auth_header, mock_supabase):
     assert response.status_code == 200
     assert response.json() == {"status": "ignored", "reason": "strategy not found"}
 
+def test_heartbeat_registers_registry_ea_missing_from_legacy_table(client, auth_header, mock_supabase):
+    """EAs del registro sin fila legacy (p. ej. TIS_RSI2_QQQ_QQQ_D1) se registran al primer heartbeat."""
+    mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
+    mock_supabase.table.return_value.insert.return_value.execute.return_value = MagicMock(data=[{}])
+
+    response = client.post("/heartbeat", json={"strategy_id": "TIS_RSI2_QQQ_QQQ_D1"}, headers=auth_header)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    row = mock_supabase.table.return_value.insert.call_args[0][0]
+    assert row["strategy_id"] == "TIS_RSI2_QQQ_QQQ_D1" and row["last_heartbeat"]
+
+
 def test_heartbeat_missing_strategy_id(client, auth_header):
     """Test heartbeat sin strategy_id."""
     response = client.post("/heartbeat", json={}, headers=auth_header)
@@ -202,8 +215,10 @@ def test_heartbeat_missing_strategy_id(client, auth_header):
 
 def test_report_capital_new(client, auth_header, mock_supabase):
     """Test reporte de capital para cuenta nueva."""
-    # Mock: no existe cuenta
+    # Mock: no existe cuenta (el handler consulta select("id").eq("account_type", ...))
+    mock_supabase.reset_mock()
     mock_supabase.table.return_value.select.return_value.execute.return_value = MagicMock(data=[])
+    mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
     mock_supabase.table.return_value.insert.return_value.execute.return_value = MagicMock(data=[])
     
     data = {
@@ -221,8 +236,12 @@ def test_report_capital_new(client, auth_header, mock_supabase):
 
 def test_report_capital_existing(client, auth_header, mock_supabase):
     """Test reporte de capital para cuenta existente."""
-    # Mock: cuenta existe
+    # Mock: cuenta existe (el handler consulta select("id").eq("account_type", ...))
+    mock_supabase.reset_mock()
     mock_supabase.table.return_value.select.return_value.execute.return_value = MagicMock(
+        data=[{"id": 1, "account_type": "demo"}]
+    )
+    mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(
         data=[{"id": 1, "account_type": "demo"}]
     )
     mock_supabase.table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock(data=[])

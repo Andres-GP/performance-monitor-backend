@@ -12,12 +12,14 @@ cola local; al reconectar los reenvía y reconcilia el historial del broker (no 
 from __future__ import annotations
 
 import html
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
 UTC = timezone.utc
+logger = logging.getLogger(__name__)
 RULE_KEY = "CONNECTION_LOST"
 DEFAULT_THRESHOLD_MINUTES = 10
 
@@ -125,19 +127,51 @@ Aviso automático del performance monitor de AlphacaHub · {_fmt(now)}. Solo rec
     return subject, html_body
 
 
-def _latest_heartbeats(client, strategy_ids: Iterable[str]) -> dict[str, Any]:
+# Fallback state when the canonical `alert` table is not writable (e.g. RLS with a
+# non-service key): remember notified disconnections for the life of the process so
+# the user still gets exactly one "lost" and one "restored" e-mail.
+_MEMORY_OPEN_ALERTS: dict[str, str] = {}
+
+
+def _latest_heartbeats(client, strategy_ids: Iterable[str], registry=None) -> dict[str, Any]:
     latest: dict[str, Any] = {}
     for strategy_id in strategy_ids:
-        rows = (client.table("heartbeat").select("ts").eq("strategy_id", strategy_id)
-                .order("ts", desc=True).limit(1).execute().data or [])
+        try:
+            rows = (client.table("heartbeat").select("ts").eq("strategy_id", strategy_id)
+                    .order("ts", desc=True).limit(1).execute().data or [])
+        except Exception:  # noqa: BLE001 - canonical schema unavailable
+            logger.warning("Canonical heartbeat lookup failed for %s", strategy_id, exc_info=True)
+            rows = []
         latest[strategy_id] = rows[0]["ts"] if rows else None
+    missing = [sid for sid, ts in latest.items() if ts is None]
+    if missing and registry is not None:
+        # Legacy `strategies.last_heartbeat` is updated by /heartbeat for every EA name
+        # (e.g. ALPHACA_GOTOBI_DWX_USDJPY_USDJPY_M5); map it to the canonical id by prefix.
+        try:
+            rows = client.table("strategies").select("strategy_id,last_heartbeat").execute().data or []
+        except Exception:  # noqa: BLE001
+            logger.warning("Legacy heartbeat lookup failed", exc_info=True)
+            rows = []
+        for row in rows:
+            matched = registry.match_strategy(str(row.get("strategy_id") or ""))
+            ts = _as_utc(row.get("last_heartbeat"))
+            if matched is None or matched.id not in missing or ts is None:
+                continue
+            current = _as_utc(latest.get(matched.id))
+            if current is None or ts > current:
+                latest[matched.id] = ts
     return latest
 
 
 def _open_alerts(client) -> dict[str, Any]:
-    rows = (client.table("alert").select("id,strategy_id").eq("rule_key", RULE_KEY)
-            .in_("status", ["open", "ack"]).execute().data or [])
-    return {row["strategy_id"]: row["id"] for row in rows if row.get("strategy_id")}
+    try:
+        rows = (client.table("alert").select("id,strategy_id").eq("rule_key", RULE_KEY)
+                .in_("status", ["open", "ack"]).execute().data or [])
+        found = {row["strategy_id"]: row["id"] for row in rows if row.get("strategy_id")}
+    except Exception:  # noqa: BLE001
+        logger.warning("Canonical alert lookup failed; using in-memory connection state", exc_info=True)
+        found = {}
+    return {**_MEMORY_OPEN_ALERTS, **found}
 
 
 def run_connection_watchdog(
@@ -149,19 +183,28 @@ def run_connection_watchdog(
 ) -> list[ConnectionAction]:
     now = (now or datetime.now(UTC)).astimezone(UTC)
     active = {s.id: s for s in registry.strategies if getattr(s, "lifecycle", "active") == "active"}
-    actions = evaluate_connections(active, _latest_heartbeats(client, active), _open_alerts(client),
+    actions = evaluate_connections(active, _latest_heartbeats(client, active, registry), _open_alerts(client),
                                    now=now, threshold=timedelta(minutes=threshold_minutes()))
     for action in actions:
         strategy = active[action.strategy_id]
+        try:
+            if action.kind == "lost":
+                client.table("alert").insert({
+                    "rule_key": RULE_KEY, "strategy_id": action.strategy_id, "severity": "critical",
+                    "status": "open", "first_seen": now.isoformat(), "last_seen": now.isoformat(), "count": 1,
+                    "context": {"last_heartbeat_at": _fmt(action.last_heartbeat_at),
+                                "threshold_minutes": threshold_minutes()},
+                }).execute()
+            elif not str(action.alert_id).startswith("memory:"):
+                client.table("alert").update({"status": "resolved", "resolved_at": now.isoformat(),
+                                              "last_seen": now.isoformat()}).eq("id", action.alert_id).execute()
+        except Exception:  # noqa: BLE001 - never let storage problems silence the e-mail
+            logger.warning("Could not persist %s alert for %s; tracking it in memory",
+                           action.kind, action.strategy_id, exc_info=True)
         if action.kind == "lost":
-            client.table("alert").insert({
-                "rule_key": RULE_KEY, "strategy_id": action.strategy_id, "severity": "critical",
-                "status": "open", "first_seen": now.isoformat(), "last_seen": now.isoformat(), "count": 1,
-                "context": {"last_heartbeat_at": _fmt(action.last_heartbeat_at), "threshold_minutes": threshold_minutes()},
-            }).execute()
+            _MEMORY_OPEN_ALERTS[action.strategy_id] = f"memory:{action.strategy_id}"
         else:
-            client.table("alert").update({"status": "resolved", "resolved_at": now.isoformat(),
-                                          "last_seen": now.isoformat()}).eq("id", action.alert_id).execute()
+            _MEMORY_OPEN_ALERTS.pop(action.strategy_id, None)
         subject, body = render_email(action, strategy, now)
         send_email(subject, body)
     return actions

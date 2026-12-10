@@ -1086,8 +1086,28 @@ def create_app() -> FastAPI:
         
         strategy = supabase.table("strategies").select("strategy_id").eq("strategy_id", strategy_id).execute()
         if not strategy.data:
-            logger.warning(f"Heartbeat for unknown strategy: {strategy_id}. Ignoring.")
-            return {"status": "ignored", "reason": "strategy not found"}
+            # Without this row the connection watchdog would never see the EA's heartbeats.
+            # Only EAs that belong to the registry are auto-registered.
+            if monitoring_registry.match_strategy(str(strategy_id)) is None:
+                logger.warning(f"Heartbeat for unknown strategy: {strategy_id}. Ignoring.")
+                return {"status": "ignored", "reason": "strategy not found"}
+            now_iso = datetime.utcnow().isoformat()
+            try:
+                supabase.table("strategies").insert({
+                    "strategy_id": strategy_id,
+                    "name": str(strategy_id),
+                    "instrument": data.get("instrument") or data.get("symbol") or "",
+                    "platform": data.get("platform") or "MT5",
+                    "state": "Running",
+                    "start_date": now_iso,
+                    "health_status": "healthy",
+                    "last_heartbeat": now_iso,
+                }).execute()
+                logger.info(f"Registered strategy {strategy_id} from its first heartbeat")
+                return {"status": "ok"}
+            except Exception:
+                logger.exception(f"Could not register strategy {strategy_id} from heartbeat")
+                return {"status": "ignored", "reason": "strategy not found"}
         
         supabase.table("strategies").update({
             "last_heartbeat": datetime.utcnow().isoformat()

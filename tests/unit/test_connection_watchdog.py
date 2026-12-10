@@ -115,3 +115,45 @@ def test_run_watchdog_sends_one_email_per_episode_and_skips_retired(monkeypatch)
 def test_send_html_email_without_config_is_noop(monkeypatch):
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
     assert wd.send_html_email("s", "<p>x</p>") is False
+
+
+class _RlsClient(_Client):
+    """Canonical tables readable but empty; writes to `alert` rejected (RLS, non-service key)."""
+
+    def table(self, name):
+        query = _Query(self.store, name)
+        if name == "alert":
+            original = query.execute
+
+            def execute():
+                if query.op in {"insert", "update"}:
+                    raise RuntimeError("new row violates row-level security policy for table \"alert\"")
+                return original()
+
+            query.execute = execute
+        return query
+
+
+def test_watchdog_falls_back_to_legacy_heartbeats_and_memory_state(monkeypatch):
+    monkeypatch.setattr(wd, "_MEMORY_OPEN_ALERTS", {})
+    registry = load_registry()
+    gotobi_dwx = next(s for s in registry.strategies if s.id == "GOTOBI_USDJPY_DWX").model_copy(update={"lifecycle": "active"})
+    registry = registry.model_copy(update={"strategies": [gotobi_dwx]})
+    # Legacy row keyed by the EA name; the more generic ALPACA_GOTOBI_ prefix must not steal it.
+    store = {"heartbeat": [], "alert": [], "strategies": [
+        {"strategy_id": "ALPHACA_GOTOBI_DWX_USDJPY_USDJPY_M5", "last_heartbeat": (NOW - timedelta(minutes=40)).isoformat()},
+        {"strategy_id": "ALPHACA_GOTOBI_USDJPY_USDJPY_M5", "last_heartbeat": NOW.isoformat()},
+    ]}
+    sent = []
+    send = lambda subject, body: sent.append(subject)  # noqa: E731
+
+    wd.run_connection_watchdog(_RlsClient(store), registry, send, now=NOW)
+    assert len(sent) == 1 and "GOTOBI_USDJPY_DWX" in sent[0] and "desconectó" in sent[0]
+
+    wd.run_connection_watchdog(_RlsClient(store), registry, send, now=NOW + timedelta(minutes=1))
+    assert len(sent) == 1, "el estado en memoria evita repetir el correo"
+
+    store["strategies"][0]["last_heartbeat"] = (NOW + timedelta(minutes=2)).isoformat()
+    wd.run_connection_watchdog(_RlsClient(store), registry, send, now=NOW + timedelta(minutes=3))
+    assert len(sent) == 2 and "volvió" in sent[1]
+    assert wd._MEMORY_OPEN_ALERTS == {}
