@@ -7,6 +7,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from .monitor import PerformanceMonitor
 from .monitoring.activity_rules import run_activity_rules
 from .monitoring.alert_lifecycle import run_alert_lifecycle
+from .monitoring.connection_watchdog import run_connection_watchdog, send_html_email
 from .monitoring.derived_metrics import run_metrics_job, server_daily_close_utc
 from .monitoring.edge_rules import run_edge_rules
 from .monitoring.portfolio_layer import run_portfolio_layer
@@ -21,6 +22,17 @@ class Scheduler:
         self.monitor = monitor
         self.scheduler = AsyncIOScheduler()
         self.registry = load_registry()
+
+    async def run_connection_watchdog(self):
+        client = getattr(self.monitor, "supabase", None)
+        if client is None:
+            return
+        try:
+            actions = await asyncio.to_thread(run_connection_watchdog, client, self.registry, send_html_email)
+            for action in actions:
+                logger.warning("Connection %s for %s (last heartbeat %s)", action.kind, action.strategy_id, action.last_heartbeat_at)
+        except Exception:
+            logger.exception("EA connection watchdog failed")
 
     async def run_monitoring_metrics(self, portfolio_id: str | None = None):
         client = getattr(self.monitor, "supabase", None)
@@ -165,6 +177,17 @@ class Scheduler:
             name="MT5 Heartbeat Check"
         )
         logger.info("Scheduled MT5 heartbeat check every 60 seconds")
+
+        # --- 4b. EA ↔ monitor connection watchdog with branded emails (every 60 seconds) ---
+        self.scheduler.add_job(
+            self.run_connection_watchdog,
+            IntervalTrigger(seconds=60),
+            id="connection_watchdog",
+            name="EA connection watchdog",
+            max_instances=1,
+            coalesce=True,
+        )
+        logger.info("Scheduled EA connection watchdog every 60 seconds")
 
         # --- 5. Portfolio metrics update (every 6 hours) ---
         self.scheduler.add_job(

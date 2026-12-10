@@ -811,7 +811,10 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="Invalid JSON body")
         
         logger.info(f"✅ Trade received: {data}")
-        record_monitoring_event("trade_closed", data)
+        ingestion = record_monitoring_event("trade_closed", data)
+        if isinstance(ingestion, dict) and ingestion.get("status") == "duplicate":
+            # Reenvío de la cola o reconciliación del historial del EA: ya registrado, no se duplica.
+            return {"status": "duplicate"}
         
         strategy_id = data["strategy_id"]
         instrument = data["instrument"]

@@ -86,6 +86,8 @@ class Strategy(BaseModel):
     portfolio_id: str
     strategy_name_prefix: str
     expected_mode: Literal["demo", "live"]
+    # `retired`: la estrategia ya no corre en ningún terminal; no genera avisos de desconexión.
+    lifecycle: Literal["active", "retired"] = "active"
     market_calendar: Literal["CRYPTO_24_7", "FOREX_24_5", "US_EQUITY"]
     magic: int
     timeframe: str

@@ -23,6 +23,7 @@ strategies:
     portfolio_id: P_AXI
     strategy_name_prefix: ALPHACA_MONDAY_
     expected_mode: demo
+    lifecycle: retired  # 2026-12-10: EAs retirados del VPS (Algo Trading estaba deshabilitado, error 10027)
     market_calendar: CRYPTO_24_7
     magic: 290401
     timeframe: H1
@@ -59,6 +60,7 @@ strategies:
     portfolio_id: P_AXI
     strategy_name_prefix: ALPHACA_GOTOBI_
     expected_mode: demo
+    lifecycle: retired  # 2026-12-10: EAs retirados del VPS (Algo Trading estaba deshabilitado, error 10027)
     market_calendar: FOREX_24_5
     magic: 290402
     timeframe: M5
@@ -97,6 +99,7 @@ strategies:
     portfolio_id: P_AXI
     strategy_name_prefix: ALPHACA_WEEKLYMOM_
     expected_mode: demo
+    lifecycle: retired  # 2026-12-10: EAs retirados del VPS (Algo Trading estaba deshabilitado, error 10027)
     market_calendar: CRYPTO_24_7
     magic: 290403
     timeframe: H1
@@ -136,6 +139,7 @@ strategies:
     portfolio_id: P_DWX
     strategy_name_prefix: ALPHACA_GOTOBI_DWX_
     expected_mode: demo
+    lifecycle: retired  # 2026-12-10: EAs retirados del VPS (Algo Trading estaba deshabilitado, error 10027)
     market_calendar: FOREX_24_5
     magic: 290412
     timeframe: M5
@@ -174,6 +178,7 @@ strategies:
     portfolio_id: P_DWX
     strategy_name_prefix: TIS_RSI2_
     expected_mode: demo
+    lifecycle: retired  # 2026-12-10: EAs retirados del VPS (Algo Trading estaba deshabilitado, error 10027)
     market_calendar: US_EQUITY
     magic: 100001
     timeframe: D1
