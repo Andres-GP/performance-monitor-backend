@@ -104,25 +104,24 @@ jobs:
             exit 0
           fi
 
-          for i in {1..10}; do
-            if curl -f -s -o /dev/null "$URL"; then
-              echo "✅ Service health endpoint is healthy"
+          # Render swaps instances right after a deploy; a single probe can hit the
+          # old/new instance mid-swap. Require health + contract to pass together, with retries.
+          SCHEMA_URL="${URL%/health}/openapi.json"
+          ready=0
+          for i in {1..18}; do
+            if curl -f -s -o /dev/null --max-time 15 "$URL" \
+               && curl -fsS --max-time 15 "$SCHEMA_URL" | jq -e '.paths | has("/portfolios") and has("/monitor/events")' >/dev/null; then
+              ready=1
               break
             fi
-            echo "Waiting for service to be ready... ($i/10)"
-            sleep 5
+            echo "Waiting for service to be ready... ($i/18)"
+            sleep 10
           done
-          if ! curl -f -s -o /dev/null "$URL"; then
-            echo "❌ Service not ready after 50 seconds"
+          if [ "$ready" != "1" ]; then
+            echo "❌ Service not healthy or monitoring API contract missing after 3 minutes"
             exit 1
           fi
-
-          SCHEMA_URL="${URL%/health}/openapi.json"
-          if ! curl -fsS "$SCHEMA_URL" | jq -e '.paths | has("/portfolios") and has("/monitor/events")' >/dev/null; then
-            echo "❌ Monitoring API contract is missing /portfolios or /monitor/events"
-            exit 1
-          fi
-          echo "✅ Monitoring API routes are present"
+          echo "✅ Service is healthy and monitoring API routes are present"
 
       - name: Notify deployment status
         if: always()
