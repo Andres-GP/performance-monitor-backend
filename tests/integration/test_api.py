@@ -106,6 +106,42 @@ def test_alert_received(client, auth_header, mocker):
     assert response.status_code == 200
     assert response.json() == {"status": "alert received"}
 
+def test_critical_alert_is_stored_with_legacy_severity_and_never_500(client, auth_header, mocker):
+    mock_supabase = MagicMock()
+    mock_supabase.table.return_value.select.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
+    inserted = []
+
+    def fake_insert(record):
+        inserted.append(record)
+        chain = MagicMock()
+        chain.execute.side_effect = RuntimeError("legacy table unavailable")
+        return chain
+
+    mock_supabase.table.return_value.insert.side_effect = fake_insert
+    mock_supabase.table.return_value.update.return_value.eq.return_value.execute.return_value = MagicMock(data=[])
+    mocker.patch('app.api.supabase', mock_supabase)
+    mocker.patch('app.api.send_alert_email')
+
+    response = client.post("/alerts", json={
+        "strategy_id": "ALPHACA_MONDAY",
+        "timestamp": "2026-12-10T17:27:00Z",
+        "problem_type": "AutoTrading disabled",
+        "details": "Algo Trading is disabled; orders are rejected with error 10027.",
+        "severity": "critical",
+    }, headers=auth_header)
+
+    assert response.status_code == 200
+    assert inserted and inserted[0]["severity"] == "high"
+
+
+def test_legacy_alert_severity_mapping():
+    from app.api import legacy_alert_severity
+    assert legacy_alert_severity("critical") == "high"
+    assert legacy_alert_severity("MEDIUM") == "medium"
+    assert legacy_alert_severity(None) == "high"
+    assert legacy_alert_severity("info") == "low"
+
+
 def test_get_strategies(client, auth_header, mocker):
     mock_supabase = MagicMock()
     strategies = [

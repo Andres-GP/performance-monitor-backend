@@ -104,6 +104,18 @@ def verify_clerk_token(token: str):
     except PyJWTError as e:
         raise Exception(f"Invalid token: {e}")
 
+LEGACY_ALERT_SEVERITIES = {"low", "medium", "high"}
+
+
+def legacy_alert_severity(severity: object) -> str:
+    value = str(severity or "high").strip().lower()
+    if value in LEGACY_ALERT_SEVERITIES:
+        return value
+    if value in {"info", "warning"}:
+        return "low"
+    return "high"  # critical and anything unknown
+
+
 def send_alert_email(subject: str, body: str):
     if not RESEND_API_KEY or not ALERT_EMAIL_TO:
         logger.warning("Email not configured. Skipping alert email.")
@@ -982,14 +994,24 @@ def create_app() -> FastAPI:
             "timestamp": timestamp_str,
             "problem_type": alert["problem_type"],
             "details": alert["details"],
-            "severity": alert.get("severity", "high")
+            # Legacy table only accepts low/medium/high (health_alerts_severity_check);
+            # the canonical event keeps the original severity (e.g. "critical").
+            "severity": legacy_alert_severity(alert.get("severity")),
         }
-        supabase.table("health_alerts").insert(record).execute()
+        # The raw event is already captured by record_monitoring_event; a legacy-table
+        # failure must not turn into HTTP 500, or the EA would retry the alert forever.
+        try:
+            supabase.table("health_alerts").insert(record).execute()
+        except Exception:
+            logger.exception("Legacy health_alerts insert failed for %s", alert.get("strategy_id"))
 
-        if "healthy" in alert["problem_type"].lower():
-            supabase.table("strategies").update({"health_status": "healthy"}).eq("strategy_id", alert["strategy_id"]).execute()
-        else:
-            supabase.table("strategies").update({"health_status": "unhealthy"}).eq("strategy_id", alert["strategy_id"]).execute()
+        try:
+            if "healthy" in alert["problem_type"].lower():
+                supabase.table("strategies").update({"health_status": "healthy"}).eq("strategy_id", alert["strategy_id"]).execute()
+            else:
+                supabase.table("strategies").update({"health_status": "unhealthy"}).eq("strategy_id", alert["strategy_id"]).execute()
+        except Exception:
+            logger.exception("Updating health_status failed for %s", alert.get("strategy_id"))
 
         if not ("healthy" in alert["problem_type"].lower()):
             subject = f"[Performance Monitor] {alert['problem_type']}"
